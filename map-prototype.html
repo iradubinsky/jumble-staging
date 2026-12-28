@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Giant Junction Jumble Sale: map prototype</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+:root{--ink:#1d2b2a;--paper:#fbfaf6;--line:#dcd8cc;--pin:#c2410c;--cluster:#1f5f5b;--hl:#fde68a}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:15px/1.4 "Helvetica Neue",Arial,sans-serif;color:var(--ink);background:var(--paper);display:grid;grid-template-columns:340px 1fr;height:100vh}
+aside{display:flex;flex-direction:column;border-right:1px solid var(--line);min-height:0}
+header{padding:16px 16px 10px}
+h1{font-size:18px;margin:0 0 2px}
+header p{margin:0 0 10px;color:#5b6664;font-size:13px}
+input{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff}
+#count{padding:0 16px 8px;font-size:13px;color:#5b6664}
+#list{overflow:auto;margin:0;padding:0;list-style:none;flex:1}
+#list li{display:flex;gap:10px;padding:10px 16px;border-top:1px solid var(--line);cursor:pointer}
+#list li:hover,#list li:focus-visible{background:#f1efe6;outline:none}
+#list li.on{background:var(--hl)}
+.n{flex:none;width:26px;height:26px;border-radius:50%;background:var(--pin);color:#fff;font-weight:700;font-size:12px;display:grid;place-items:center}
+.t b{display:block}
+.t span{font-size:13px;color:#5b6664}
+#map{height:100%;min-width:0}
+.maplibregl-popup-content{font:14px/1.4 "Helvetica Neue",Arial,sans-serif;padding:12px 14px;max-width:260px}
+.pop-item{padding:6px 0;border-top:1px solid var(--line);cursor:pointer}
+.pop-item:first-child{border-top:0}
+#note{position:absolute;left:350px;bottom:10px;background:#fffc;padding:4px 8px;border-radius:4px;font-size:12px}
+@media(max-width:720px){
+ body{grid-template-columns:1fr;grid-template-rows:55vh 1fr}
+ #map{order:-1}
+ aside{border-right:0;border-top:1px solid var(--line)}
+ #note{left:8px;bottom:calc(45vh + 8px)}
+}
+</style>
+</head>
+<body>
+<aside>
+  <header>
+    <h1>Giant Junction Jumble Sale</h1>
+    <p>Prototype with sample data. Tap a sale to find it.</p>
+    <input id="q" type="search" placeholder="Search by street, name or item" aria-label="Search sales">
+  </header>
+  <div id="count"></div>
+  <ul id="list"></ul>
+</aside>
+<div id="map"></div>
+<div id="note">Sample data only</div>
+
+<script>
+// ---- DATA ----------------------------------------------------------
+// Sample sales. Swap for your Sheet: set CSV_URL (columns: name,address,hours,items,lat,lng).
+const CSV_URL = "";
+const SAMPLE = [
+ ["Okafor family","12 Pacific Ave","9–1","Kids' bikes, books",43.66560,-79.46660],
+ ["The Hendersons","14 Pacific Ave","9–1","Vinyl, lamps",43.66562,-79.46648],
+ ["Priya & Sam","14 Pacific Ave (laneway)","10–2","Plants, pottery",43.66562,-79.46648],
+ ["Maple House","14 Pacific Ave (upstairs)","9–12","Clothing, shoes",43.66563,-79.46647],
+ ["Lucia","16 Pacific Ave","9–3","Furniture",43.66566,-79.46636],
+ ["Tran-Beaulieu","21 Annette St","8–12","Toys, baby gear",43.66510,-79.46790],
+ ["Dev's garage","23 Annette St","9–2","Tools, bikes",43.66514,-79.46778],
+ ["Mrs. Kowalski","27 Annette St","10–2","Linens, dishware",43.66522,-79.46752],
+ ["Greene Street Collective","8 Greene Ave","9–1","Art, frames",43.66420,-79.46700],
+ ["Ahmed & Joy","10 Greene Ave","9–1","Records, games",43.66424,-79.46688],
+ ["Hollis","31 Medland St","11–3","Camping gear",43.66640,-79.46890],
+ ["Nadia","5 Heintzman St","9–12","Kitchenware",43.66380,-79.46560],
+ ["Bell family","42 Indian Rd","9–2","Sports equipment",43.66470,-79.46480],
+ ["Ferreira","44 Indian Rd","9–2","Books, puzzles",43.66476,-79.46472]
+];
+
+function toSales(rows){
+  return rows.map((r,i)=>({id:i+1,name:r[0],address:r[1],hours:r[2],items:r[3],lat:+r[4],lng:+r[5]}))
+             .filter(s=>isFinite(s.lat)&&isFinite(s.lng));
+}
+async function load(){
+  if(!CSV_URL) return toSales(SAMPLE);
+  const text = await (await fetch(CSV_URL)).text();
+  const rows = text.trim().split("\n").slice(1).map(l=>l.match(/("([^"]|"")*"|[^,]*)(,|$)/g)
+    .map(c=>c.replace(/,$/,"").replace(/^"|"$/g,"").replace(/""/g,'"')));
+  return toSales(rows);
+}
+
+// ---- MAP -----------------------------------------------------------
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const map = new maplibregl.Map({
+  container:"map",
+  style:"https://tiles.openfreemap.org/styles/liberty",
+  center:[-79.4665,43.6655], zoom:15.5, maxZoom:21
+});
+map.addControl(new maplibregl.NavigationControl(),"top-right");
+map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true}}),"top-right");
+
+let sales=[], popup=null;
+const listEl=document.getElementById("list"), countEl=document.getElementById("count");
+
+function geojson(arr){
+  return {type:"FeatureCollection",features:arr.map(s=>({
+    type:"Feature",properties:{id:s.id},geometry:{type:"Point",coordinates:[s.lng,s.lat]}}))};
+}
+function saleHTML(s){
+  return `<b>#${s.id} ${esc(s.name)}</b><br>${esc(s.address)}<br>${esc(s.hours)} · ${esc(s.items)}`;
+}
+function select(s){
+  [...listEl.children].forEach(li=>li.classList.toggle("on",+li.dataset.id===s.id));
+  const li=listEl.querySelector(`[data-id="${s.id}"]`); if(li) li.scrollIntoView({block:"nearest"});
+  if(popup) popup.remove();
+  popup=new maplibregl.Popup({offset:14}).setLngLat([s.lng,s.lat]).setHTML(saleHTML(s)).addTo(map);
+  map.flyTo({center:[s.lng,s.lat],zoom:Math.max(map.getZoom(),18.5)});
+}
+function render(q=""){
+  q=q.trim().toLowerCase();
+  const shown=sales.filter(s=>!q||[s.name,s.address,s.items].join(" ").toLowerCase().includes(q));
+  listEl.innerHTML="";
+  shown.forEach(s=>{
+    const li=document.createElement("li");
+    li.dataset.id=s.id; li.tabIndex=0;
+    li.innerHTML=`<div class="n">${s.id}</div><div class="t"><b>${esc(s.name)}</b><span>${esc(s.address)} · ${esc(s.hours)}</span></div>`;
+    li.onclick=()=>select(s);
+    li.onkeydown=e=>{if(e.key==="Enter")select(s)};
+    listEl.appendChild(li);
+  });
+  countEl.textContent=`${shown.length} of ${sales.length} sales`;
+  const src=map.getSource("sales"); if(src) src.setData(geojson(shown));
+}
+
+map.on("load",async()=>{
+  sales=await load();
+  map.addSource("sales",{type:"geojson",data:geojson(sales),cluster:true,clusterMaxZoom:19,clusterRadius:36});
+
+  map.addLayer({id:"clusters",type:"circle",source:"sales",filter:["has","point_count"],
+    paint:{"circle-color":"#1f5f5b","circle-radius":["step",["get","point_count"],16,5,20,15,26],
+           "circle-stroke-width":2,"circle-stroke-color":"#fff"}});
+  map.addLayer({id:"cluster-count",type:"symbol",source:"sales",filter:["has","point_count"],
+    layout:{"text-field":["get","point_count_abbreviated"],"text-font":["Noto Sans Bold"],"text-size":13},
+    paint:{"text-color":"#fff"}});
+  map.addLayer({id:"pins",type:"circle",source:"sales",filter:["!",["has","point_count"]],
+    paint:{"circle-color":"#c2410c","circle-radius":13,"circle-stroke-width":2,"circle-stroke-color":"#fff"}});
+  map.addLayer({id:"pin-num",type:"symbol",source:"sales",filter:["!",["has","point_count"]],
+    layout:{"text-field":["to-string",["get","id"]],"text-font":["Noto Sans Bold"],"text-size":12,"text-allow-overlap":true},
+    paint:{"text-color":"#fff"}});
+
+  // Click a cluster: zoom in, or at max zoom list everything inside it.
+  map.on("click","clusters",async e=>{
+    const f=e.features[0], src=map.getSource("sales");
+    const z=await src.getClusterExpansionZoom(f.properties.cluster_id);
+    if(z<=map.getMaxZoom()-1 && z<=19){ map.easeTo({center:f.geometry.coordinates,zoom:z+0.5}); return; }
+    const leaves=await src.getClusterLeaves(f.properties.cluster_id,50,0);
+    const ids=leaves.map(l=>l.properties.id);
+    const html=ids.map(id=>{const s=sales.find(x=>x.id===id);
+      return `<div class="pop-item" data-id="${id}">${saleHTML(s)}</div>`}).join("");
+    if(popup) popup.remove();
+    popup=new maplibregl.Popup({offset:18,maxWidth:"280px"}).setLngLat(f.geometry.coordinates)
+      .setHTML(`<div style="max-height:240px;overflow:auto">${html}</div>`).addTo(map);
+    popup.getElement().addEventListener("click",ev=>{
+      const el=ev.target.closest(".pop-item"); if(el) select(sales.find(x=>x.id===+el.dataset.id));
+    });
+  });
+  map.on("click","pins",e=>select(sales.find(s=>s.id===e.features[0].properties.id)));
+  ["clusters","pins"].forEach(l=>{
+    map.on("mouseenter",l,()=>map.getCanvas().style.cursor="pointer");
+    map.on("mouseleave",l,()=>map.getCanvas().style.cursor="");
+  });
+  render(document.getElementById("q").value);
+});
+document.getElementById("q").addEventListener("input",e=>render(e.target.value));
+</script>
+</body>
+</html>
